@@ -1,4 +1,4 @@
-﻿// Root Engine / Packet Hero
+﻿// Root Engine / Kernel
 
 #pragma once
 
