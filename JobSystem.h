@@ -7,6 +7,11 @@
 #include "../Basement/Misc/EnumClassFlags.h"
 #include "../Basement/Misc/Thread.h"
 
+#include "SystemRegistry.h"
+
+#include <cstdio>
+#include <cstring>
+
 #define MAX_BATCHES         1024
 #define MAX_UNLOCK_TARGETS  8
 #define NUM_WORKERS         9
@@ -135,6 +140,98 @@ public:
             _mm_pause();
         }
     }
+    
+    // JUST FOR DEBUG!
+    static void DumpToDot(const char* InFilePath)
+    {
+        FILE* File = nullptr;
+        if(fopen_s(&File, InFilePath, "w") != 0 || !File) return;
+        
+        fprintf(File, "digraph SystemDataDependencies {\n");
+        fprintf(File, "  rankdir=TB;\n");
+        fprintf(File, "  bgcolor=\"#1E1F22\";\n");
+        fprintf(File, "  splines=polyline;\n");
+        fprintf(File, "  nodesep=0.5;\n");
+        fprintf(File, "  ranksep=0.8;\n");
+        fprintf(File, "  node [shape=record, style=\"filled,rounded\", fontname=\"Consolas\", fontsize=11, fontcolor=\"#DFE1E5\", penwidth=1.5];\n");
+        fprintf(File, "  edge [fontname=\"Consolas\", fontsize=9, fontcolor=\"#A9B7C6\", penwidth=1.4];\n\n");
+        
+        const uint32 NumSystems = GSystemRegistry::Systems.Num();
+        
+        uint32 BatchCounts[MAX_SYSTEMS] = {};
+        for(uint32 c = 0; c < CardTable.Num(); ++c)
+        {
+            const uint32 SysID = CardTable[c].SystemContext.SystemIndex;
+            if(SysID < MAX_SYSTEMS) BatchCounts[SysID]++;
+        }
+        
+        for(uint32 i = 0; i < NumSystems; ++i)
+        {
+            const FSystemRegistryItem& Sys = GSystemRegistry::Systems[i];
+            const int32 Deps = SystemGates[i].PendingDependencies;
+            
+            const char* FillColor = "\"#2B2D30\"";
+            const char* BorderColor = "\"#4E5157\"";
+            
+            if(BatchCounts[i] > 0)
+            {
+                if(Deps == 0)
+                {
+                    FillColor = "\"#1E3A2F\"";
+                    BorderColor = "\"#499C54\"";
+                }
+                else
+                {
+                    FillColor = "\"#3D3223\"";
+                    BorderColor = "\"#D9A343\"";
+                }
+            }
+            
+            fprintf(File,
+                "  sys_%u [fillcolor=%s, color=%s, label=\"{ [%u] %s | { Read: 0x%llX | Write: 0x%llX } | { Batches: %u (Size: %u) | Wait Deps: %d } }\"];\n",
+                i,
+                FillColor,
+                BorderColor,
+                i,
+                Sys.DebugName,
+                static_cast<unsigned long long>(Sys.ReadMask),
+                static_cast<unsigned long long>(Sys.WriteMask),
+                BatchCounts[i],
+                Sys.BatchSize,
+                Deps
+            );
+        }
+        
+        fprintf(File, "\n");
+        
+        for(uint32 i = 0; i < NumSystems; ++i)
+        {
+            if(BatchCounts[i] == 0) continue;
+            const FSystemRegistryItem& SysA = GSystemRegistry::Systems[i];
+            
+            for(uint32 j = i + 1; j < NumSystems; ++j)
+            {
+                if(BatchCounts[j] == 0) continue;
+                const FSystemRegistryItem& SysB = GSystemRegistry::Systems[j];
+                
+                if(!GSystemRegistry::HasDataConflict(SysA, SysB)) continue;
+                
+                const uint64 RAW = static_cast<uint64>(SysA.WriteMask & SysB.ReadMask);
+                const uint64 WAR = static_cast<uint64>(SysA.ReadMask & SysB.WriteMask);
+                const uint64 WAW = static_cast<uint64>(SysA.WriteMask & SysB.WriteMask);
+                
+                fprintf(File, "  sys_%u -> sys_%u [color=\"#E06C75\", label=\"", i, j);
+                bool bFirst = true;
+                if(RAW) { fprintf(File, "RAW: 0x%llX", RAW); bFirst = false; }
+                if(WAR) { fprintf(File, "%sWAR: 0x%llX", bFirst ? "" : "\\n", WAR); bFirst = false; }
+                if(WAW) { fprintf(File, "%sWAW: 0x%llX", bFirst ? "" : "\\n", WAW); }
+                fprintf(File, "\"];\n");
+            }
+        }
+        
+        fprintf(File, "}\n");
+        fclose(File);
+    }
 
 private:
     class alignas(64) FJobWorker : public FThread<FJobWorker>
@@ -143,7 +240,11 @@ private:
     public:
         uint32 LocalFrameIndex = 0;
         
-        bool Initialize() { return true; }
+        bool Initialize()
+        {
+            tracy::SetThreadName("JobWorker");
+            return true;
+        }
         
         bool Tick()
         {
@@ -172,8 +273,17 @@ private:
                         continue;
                     
                     bFoundWork = true;
-                    
-                    Card.SystemContext.ExecuteFunc(Card.SystemContext.ArchetypeIndex, Card.SystemContext.StartIndex, Card.SystemContext.Count);
+                    {
+                        ZoneScoped;
+                        const char* SysName = GSystemRegistry::Systems[Card.SystemContext.SystemIndex].DebugName;
+                        ZoneName(SysName, strlen(SysName));
+
+                        Card.SystemContext.ExecuteFunc(
+                            Card.SystemContext.ArchetypeIndex,
+                            Card.SystemContext.StartIndex,
+                            Card.SystemContext.Count
+                        );
+                    }
                     
                     FWindowsPlatformAtomics::StoreRelease(&Card.State, +EJobCardState::Done);
                     

@@ -55,3 +55,35 @@ static bool DestroyEntity(const FEntity& InEntity)
     GEntityArray::FreeItem(InEntity.Index);
     return true;
 }
+
+template<typename TComponent>
+static TComponent* EntityGetComponent(const FEntity& InEntity)
+{
+    FEntityArrayItem* EntityItem = GEntityArray::GetItem(InEntity);
+    if(!EntityItem) return nullptr;
+    
+    FArchetypeArrayItem& Archetype = GArchetypeArray::Items[EntityItem->ArchetypeIndex];
+    if((Archetype.Mask & GComponentRegistry::GetMask<TComponent>()) == 0) return nullptr;
+    
+    TComponent* Column = static_cast<TComponent*>(Archetype.Columns[TComponent::ComponentRegistryIndex]);
+    return &Column[EntityItem->RowIndex];
+}
+
+template<typename TComponent>
+static TComponent& EntityGetComponentUnsafe(const FEntity& InEntity)
+{
+    const FEntityArrayItem& EntityItem = GEntityArray::GetItemUnsafe(InEntity.Index);
+    FArchetypeArrayItem& Archetype = GArchetypeArray::Items[EntityItem.ArchetypeIndex];
+    TComponent* Column = static_cast<TComponent*>(Archetype.Columns[TComponent::ComponentRegistryIndex]);
+    return Column[EntityItem.RowIndex];
+}
+
+template<typename TComponent>
+static bool EntityHasComponent(const FEntity& InEntity)
+{
+    const FEntityArrayItem* EntityItem = GEntityArray::GetItem(InEntity);
+    if(!EntityItem) return false;
+
+    const FArchetypeArrayItem& Archetype = GArchetypeArray::Items[EntityItem->ArchetypeIndex];
+    return (Archetype.Mask & GComponentRegistry::GetMask<TComponent>()) != 0;
+}

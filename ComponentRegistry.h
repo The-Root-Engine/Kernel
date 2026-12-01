@@ -40,5 +40,12 @@ public:
         return Index;
     }
     
-    template<typename TComponent> static FComponentMask GetMask() { return (1ULL << TComponent::ComponentRegistryIndex); }
+    // template<typename TComponent> static FComponentMask GetMask() { return (1ULL << TComponent::ComponentRegistryIndex); }
+    
+    template<typename... TComponents>
+    static constexpr FComponentMask GetMask()
+    {
+        static_assert(sizeof...(TComponents) > 0, "At least one component type is required!");
+        return ((1ULL << TComponents::ComponentRegistryIndex) | ...);
+    }
 };

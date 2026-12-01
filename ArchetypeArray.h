@@ -54,6 +54,13 @@ public:
         return Index;
     }
     
+    template<typename... TComponents>
+    static FArchetypeIndex CreateArchetype()
+    {
+        static_assert(sizeof...(TComponents) > 0, "Archetype must have at least one component!");
+        return CreateArchetype((GComponentRegistry::GetMask<TComponents>() | ...));
+    }
+    
     template<typename TComponent>
     static TComponent* GetComponent(const FEntity& InEntity)
     {

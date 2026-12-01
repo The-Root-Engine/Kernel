@@ -36,11 +36,45 @@ public:
         return ID;
     }
     
+    template<typename TSystem>
+    static uint32 RegisterSystem(const char* InDebugName, const FComponentMask InReadMask, const FComponentMask InWriteMask, const int32 InBatchSize = 64)
+    {
+        return RegisterSystem(InDebugName, &TSystem::Execute, InReadMask, InWriteMask, InBatchSize);
+    }
+    
     static bool HasDataConflict(const FSystemRegistryItem& InSysA, const FSystemRegistryItem& InSysB)
     {
         const FComponentMask TotalA = InSysA.ReadMask | InSysA.WriteMask;
         const FComponentMask TotalB = InSysB.ReadMask | InSysB.WriteMask;
-        
-        return ((InSysA.WriteMask & TotalB) != 0) || ((InSysB.WriteMask & TotalA) != 0);
+
+        // 1. Быстрая проверка: если нет пересечения по компонентам вообще — конфликта точно нет
+        const bool bComponentOverlap = ((InSysA.WriteMask & TotalB) != 0) || ((InSysB.WriteMask & TotalA) != 0);
+        if(!bComponentOverlap)
+        {
+            return false;
+        }
+
+        // 2. Проверяем, существует ли хотя бы один активный архетип, который затрагивают ОБЕ системы
+        const uint32 NumArchetypes = GArchetypeArray::Items.Num();
+        for(uint32 ArchIdx = 0; ArchIdx < NumArchetypes; ++ArchIdx)
+        {
+            const FArchetypeArrayItem& Arch = GArchetypeArray::Items[ArchIdx];
+            if(Arch.EntityCount == 0) continue;
+
+            if(EnumHasAllFlags(Arch.Mask, TotalA) && EnumHasAllFlags(Arch.Mask, TotalB))
+            {
+                return true; // Нашли общий архетип — они действительно лезут в одну память
+            }
+        }
+
+        return false; // Системы работают с полностью разными архетипами
     }
+
+    // static bool HasDataConflict(const FSystemRegistryItem& InSysA, const FSystemRegistryItem& InSysB)
+    // {
+    //     const FComponentMask TotalA = InSysA.ReadMask | InSysA.WriteMask;
+    //     const FComponentMask TotalB = InSysB.ReadMask | InSysB.WriteMask;
+    //     
+    //     return ((InSysA.WriteMask & TotalB) != 0) || ((InSysB.WriteMask & TotalA) != 0);
+    // }
 };
