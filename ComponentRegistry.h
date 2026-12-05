@@ -11,10 +11,10 @@ constexpr bool EnumHasAllFlags(const FComponentMask InFlags, const FComponentMas
 
 struct FComponentRegistryItem
 {
+    const char* DebugName = nullptr;
     uint32 Index = -1;
     uint8 Size = 0;
     uint8 Alignment = 16;
-    const char* DebugName = nullptr;
 };
 
 struct GComponentRegistry
@@ -24,7 +24,7 @@ public:
     static inline TFixedArray<FComponentRegistryItem, MAX_COMPONENT_TYPES> Items;
     
     template<typename T>
-    static uint32 RegisterComponent(const char* InDebugName, const int8 InAlignment = alignof(T))
+    static FComponentIndex RegisterComponent(const char* InDebugName, const int8 InAlignment = alignof(T))
     {
         const uint32 Index = Items.Num();
         
@@ -39,8 +39,6 @@ public:
         
         return Index;
     }
-    
-    // template<typename TComponent> static FComponentMask GetMask() { return (1ULL << TComponent::ComponentRegistryIndex); }
     
     template<typename... TComponents>
     static constexpr FComponentMask GetMask()

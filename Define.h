@@ -9,6 +9,10 @@
 #define MAX_ARCHETYPE_ENTITIES  4096
 
 using FArchetypeIndex = uint32;
+using FSystemIndex = uint32;
+using FComponentIndex = uint32;
+
 using FComponentMask = uint64;
+using FSystemMask = uint64;
 
 using FSystemExecuteFunc = void(*)(FArchetypeIndex InArchetypeIndex, uint32 InStartIndex, uint32 InCount);

@@ -4,14 +4,40 @@
 
 #include "ComponentRegistry.h"
 
-struct FSystemRegistryItem
+#include "../Basement/Misc/EnumClassFlags.h"
+
+enum class ESystemFlags : uint8
 {
-    uint32 ID = -1;
+    None      = 0,
+    SingleRun = 1 << 0,
+    Disabled  = 1 << 1
+};
+ENUM_CLASS_FLAGS(ESystemFlags)
+
+struct FSystemDescription
+{
+    const char* DebugName = nullptr;
     FSystemExecuteFunc ExecuteFunc = nullptr;
+    
     FComponentMask ReadMask = 0;
     FComponentMask WriteMask = 0;
+    FSystemMask AfterMask = 0;
+    
     uint32 BatchSize = 64;
-    const char* DebugName = nullptr;
+    ESystemFlags Flags = ESystemFlags::None;
+    
+    // FSystemDescription& SetRead(const FComponentMask InMask)  { ReadMask = InMask; return *this; }
+    // FSystemDescription& SetWrite(const FComponentMask InMask) { WriteMask = InMask; return *this; }
+    // FSystemDescription& SetAfter(const FSystemMask InMask)    { AfterMask = InMask; return *this; }
+    // FSystemDescription& SetBatchSize(const uint32 InSize)     { BatchSize = InSize; return *this; }
+    // FSystemDescription& SetFlags(const ESystemFlags InFlags)  { Flags = InFlags; return *this; }
+};
+
+struct FSystemRegistryItem
+{
+    FSystemDescription Description;
+    
+    uint32 Index = -1;
 };
 
 struct GSystemRegistry
@@ -20,56 +46,55 @@ struct GSystemRegistry
 public:
     static inline TFixedArray<FSystemRegistryItem, MAX_SYSTEMS> Systems;
     
-    static uint32 RegisterSystem(const char* InDebugName, const FSystemExecuteFunc InExecuteFunc, const FComponentMask InReadMask, const FComponentMask InWriteMask, const int32 InBatchSize = 64)
+    template<typename T>
+    static FSystemIndex RegisterSystem(const FSystemDescription& InDescription)
     {
-        const uint32 ID = Systems.Num();
+        const FSystemIndex Index = Systems.Num();
+        
+        T::SystemRegistryIndex = Index;
         
         FSystemRegistryItem Item;
-        Item.ID = ID;
-        Item.ExecuteFunc = InExecuteFunc;
-        Item.ReadMask = InReadMask;
-        Item.WriteMask = InWriteMask;
-        Item.BatchSize = InBatchSize;
-        Item.DebugName = InDebugName;
+        Item.Description = InDescription;
+        Item.Index = Index;
         Systems.Emplace(Item);
         
-        return ID;
+        return Index;
     }
     
-    template<typename TSystem>
-    static uint32 RegisterSystem(const char* InDebugName, const FComponentMask InReadMask, const FComponentMask InWriteMask, const int32 InBatchSize = 64)
+    template<typename... TSystems>
+    static FSystemMask GetMask()
     {
-        return RegisterSystem(InDebugName, &TSystem::Execute, InReadMask, InWriteMask, InBatchSize);
+        static_assert(sizeof...(TSystems) > 0, "At least one system type is required!");
+        return ((1ULL << TSystems::SystemRegistryIndex) | ...);
     }
     
     static bool HasDataConflict(const FSystemRegistryItem& InSysA, const FSystemRegistryItem& InSysB)
     {
-        const FComponentMask TotalA = InSysA.ReadMask | InSysA.WriteMask;
-        const FComponentMask TotalB = InSysB.ReadMask | InSysB.WriteMask;
-
-        // 1. Быстрая проверка: если нет пересечения по компонентам вообще — конфликта точно нет
-        const bool bComponentOverlap = ((InSysA.WriteMask & TotalB) != 0) || ((InSysB.WriteMask & TotalA) != 0);
+        const FComponentMask TotalA = InSysA.Description.ReadMask | InSysA.Description.WriteMask;
+        const FComponentMask TotalB = InSysB.Description.ReadMask | InSysB.Description.WriteMask;
+        
+        const bool bComponentOverlap = ((InSysA.Description.WriteMask & TotalB) != 0) || ((InSysB.Description.WriteMask & TotalA) != 0);
         if(!bComponentOverlap)
-        {
             return false;
-        }
-
-        // 2. Проверяем, существует ли хотя бы один активный архетип, который затрагивают ОБЕ системы
+        
         const uint32 NumArchetypes = GArchetypeArray::Items.Num();
         for(uint32 ArchIdx = 0; ArchIdx < NumArchetypes; ++ArchIdx)
         {
             const FArchetypeArrayItem& Arch = GArchetypeArray::Items[ArchIdx];
             if(Arch.EntityCount == 0) continue;
-
+            
             if(EnumHasAllFlags(Arch.Mask, TotalA) && EnumHasAllFlags(Arch.Mask, TotalB))
-            {
-                return true; // Нашли общий архетип — они действительно лезут в одну память
-            }
+                return true;
         }
 
-        return false; // Системы работают с полностью разными архетипами
+        return false;
     }
-
+    
+    static bool HasExplicitDependency(const FSystemRegistryItem& InSysA, const FSystemRegistryItem& InSysB)
+    {
+        return (InSysB.Description.AfterMask & (1ULL << InSysA.Index)) != 0;
+    }
+    
     // static bool HasDataConflict(const FSystemRegistryItem& InSysA, const FSystemRegistryItem& InSysB)
     // {
     //     const FComponentMask TotalA = InSysA.ReadMask | InSysA.WriteMask;
