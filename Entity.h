@@ -4,9 +4,11 @@
 
 #include "../Basement/Aliases/Common.h"
 
+#include "Define.h"
+
 struct FEntity
 {
-    uint32 Index = 0xFFFFFFFF;
+    FEntityIndex Index = 0xFFFFFFFF;
     uint32 Generation = 0;
     
     bool IsValid() const { return Index != 0xFFFFFFFF; }

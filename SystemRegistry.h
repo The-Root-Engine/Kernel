@@ -8,9 +8,11 @@
 
 enum class ESystemFlags : uint8
 {
-    None      = 0,
-    SingleRun = 1 << 0,
-    Disabled  = 1 << 1
+    None              = 0,
+    NoArchetype       = 1 << 0,
+    Disabled          = 1 << 1,
+    OnlyInMainThread  = 1 << 2,
+    OnlyInSchedThread = 1 << 3
 };
 ENUM_CLASS_FLAGS(ESystemFlags)
 

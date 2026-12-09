@@ -14,7 +14,7 @@ struct alignas(64) FArchetypeArrayItem
     FComponentMask Mask = 0;
     uint32 EntityCount = 0;
     
-    TStaticArray<uint32, MAX_ARCHETYPE_ENTITIES> RowToEntityIndex;
+    TStaticArray<FEntityIndex, MAX_ARCHETYPE_ENTITIES> RowToEntityIndex;
     TStaticArray<void*, MAX_COMPONENT_TYPES> Columns;
     
     template<typename TComponent> /* */ TComponent* GetColumn() /* */ { return static_cast</* */ TComponent*>(Columns[TComponent::ComponentRegistryIndex]); }

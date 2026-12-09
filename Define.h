@@ -6,13 +6,14 @@
 #define MAX_ENTITIES            16384
 #define MAX_SYSTEMS             64
 #define MAX_COMPONENT_TYPES     64
-#define MAX_ARCHETYPE_ENTITIES  4096
+#define MAX_ARCHETYPE_ENTITIES  16384
 
-#define BATCH_MAX_ENTITIES_SMTH_IDK MAX_ARCHETYPE_ENTITIES
+#define RE_SCHED_ONE_BATCH MAX_ARCHETYPE_ENTITIES
 
 using FArchetypeIndex = uint32;
 using FSystemIndex = uint32;
 using FComponentIndex = uint32;
+using FEntityIndex = uint32;
 
 using FComponentMask = uint64;
 using FSystemMask = uint64;

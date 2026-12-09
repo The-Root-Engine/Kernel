@@ -6,13 +6,12 @@
 #include "../Basement/HAL/PlatformAtomics.h"
 #include "../Basement/Misc/EnumClassFlags.h"
 #include "../Basement/Misc/Thread.h"
+#include "../Basement/Misc/Log.h"
 
 #include "SystemRegistry.h"
 
 #include <cstdio>
 #include <cstring>
-
-#include "../Basement/Misc/Log.h"
 
 #define ROOT_ENGINE_KERNEL_SCHED_MAX_BATCHES        1024
 #define ROOT_ENGINE_KERNEL_SCHED_MAX_WAKEUP_SYSTEMS 8
@@ -55,11 +54,12 @@ struct GSched
 {
     
 public:
-    static inline FSchedBarrier BarriersArray[MAX_SYSTEMS];
-    static inline TFixedArray<FSchedBatch, ROOT_ENGINE_KERNEL_SCHED_MAX_BATCHES> BatchesArray;
+    alignas(64) static inline FSchedBarrier BarriersArray[MAX_SYSTEMS];
+    alignas(64) static inline TFixedArray<FSchedBatch, ROOT_ENGINE_KERNEL_SCHED_MAX_BATCHES> BatchesArray;
     
-    static inline volatile int32 CompletedBatches = 0;
-    static inline volatile int32 FrameIndex = 0;
+    alignas(64) static inline volatile int32 CompletedBatches = 0;
+    alignas(64) static inline volatile int32 FrameIndex = 0;
+    alignas(64) static inline volatile int32 ActiveWorkers = 0;
     
     static void Initialize()
     {
@@ -90,7 +90,7 @@ public:
                 continue;
             }
             
-            if(EnumHasAnyFlags(Desc.Flags, ESystemFlags::SingleRun))
+            if(EnumHasAnyFlags(Desc.Flags, ESystemFlags::NoArchetype))
             {
                 AddBatch(FSchedSystemContext{ Desc.ExecuteFunc, 0, SystemItem.Index, 0, 0 });
                 SysBatchCount[SysIdx] = 1;
@@ -105,10 +105,13 @@ public:
                 if(!EnumHasAllFlags(ArchetypeItem.Mask, RequiredMask) || ArchetypeItem.EntityCount == 0) continue;
                 
                 for(uint32 Start = 0; Start < ArchetypeItem.EntityCount; Start += Desc.BatchSize)
-                {
-                    const uint32 Count = FMath::Min(Desc.BatchSize, ArchetypeItem.EntityCount - Start);
-                    AddBatch(FSchedSystemContext{ Desc.ExecuteFunc, ArchetypeIndex, SystemItem.Index, Start, Count });
-                }
+                    AddBatch(FSchedSystemContext{
+                        Desc.ExecuteFunc,
+                        ArchetypeIndex,
+                        SystemItem.Index,
+                        Start,
+                        FMath::Min(Desc.BatchSize, ArchetypeItem.EntityCount - Start)
+                    });
             }
             
             SysBatchCount[SysIdx] = BatchesArray.Num() - SysFirstBatch[SysIdx];
@@ -136,13 +139,13 @@ public:
     {
         if(BatchesArray.Num() == 0) return;
         
-        FWindowsPlatformAtomics::StoreRelease(&CompletedBatches, 0);
-        FWindowsPlatformAtomics::Increment(&FrameIndex);
+        FPlatformAtomics::StoreRelease(&CompletedBatches, 0);
+        FPlatformAtomics::Increment(&FrameIndex);
         
         RunExecution();
         
-        // while(static_cast<uint32>(FWindowsPlatformAtomics::LoadAcquire(&CompletedBatches)) < BatchesArray.Num())
-        //     _mm_pause();
+        while(FPlatformAtomics::LoadAcquire(&ActiveWorkers) > 0)
+            _mm_pause();
     }
 
 private:
@@ -166,23 +169,33 @@ private:
     
     static bool TryExecuteNextBatch()
     {
+        const bool bIsInMainThread = FPlatformThread::IsInMainThread();
         bool bFoundWork = false;
         
         for(uint32 i = 0; i < BatchesArray.Num(); ++i)
         {
             FSchedBatch& Card = BatchesArray[i];
             
-            if(FWindowsPlatformAtomics::LoadAcquire(&Card.State) != +ESchedUnitState::Free)
+            if(FPlatformAtomics::LoadAcquire(&Card.State) != +ESchedUnitState::Free)
                 continue;
             
-            if(FWindowsPlatformAtomics::LoadAcquire(&BarriersArray[Card.SystemContext.SystemRegistryIndex].Dependencies) > 0)
+            const FSystemIndex SystemIndex = Card.SystemContext.SystemRegistryIndex;
+            if(FPlatformAtomics::LoadAcquire(&BarriersArray[SystemIndex].Dependencies) > 0)
                 continue;
             
-            if(FWindowsPlatformAtomics::CompareExchange(&Card.State, +ESchedUnitState::Taken, +ESchedUnitState::Free) != +ESchedUnitState::Free)
+            const ESystemFlags SystemFlags = GSystemRegistry::Systems[SystemIndex].Description.Flags;
+            
+            if(EnumHasAnyFlags(SystemFlags, ESystemFlags::OnlyInMainThread) && !bIsInMainThread)
+                continue;
+            
+            if(EnumHasAnyFlags(SystemFlags, ESystemFlags::OnlyInSchedThread) && bIsInMainThread)
+                continue;
+            
+            if(FPlatformAtomics::CompareExchange(&Card.State, +ESchedUnitState::Taken, +ESchedUnitState::Free) != +ESchedUnitState::Free)
                 continue;
             
             bFoundWork = true;
-            // GLog::Log("Work Found! LocalFrameIndex: %i", LocalFrameIndex);
+            // RE_LOG_LOG("Work Found! LocalFrameIndex: %i", 12);
             
             {
                 ZoneScoped;
@@ -196,21 +209,21 @@ private:
                 );
             }
             
-            FWindowsPlatformAtomics::StoreRelease(&Card.State, +ESchedUnitState::Done);
+            FPlatformAtomics::StoreRelease(&Card.State, +ESchedUnitState::Done);
             
             for(const uint32 UnlockSystemIndex : Card.WakeupSystemIndices)
-                FWindowsPlatformAtomics::Decrement(&BarriersArray[UnlockSystemIndex].Dependencies);
+                FPlatformAtomics::Decrement(&BarriersArray[UnlockSystemIndex].Dependencies);
             
-            FWindowsPlatformAtomics::Increment(&CompletedBatches);
+            FPlatformAtomics::Increment(&CompletedBatches);
             break;
         }
         
         return bFoundWork;
     }
-
+    
     static void RunExecution()
     {
-        while(static_cast<uint32>(FWindowsPlatformAtomics::LoadAcquire(&CompletedBatches)) < BatchesArray.Num())
+        while(static_cast<uint32>(FPlatformAtomics::LoadAcquire(&CompletedBatches)) < BatchesArray.Num())
             if(!TryExecuteNextBatch())
                 _mm_pause();
     }
@@ -229,16 +242,18 @@ private:
         
         bool Tick()
         {
-            const uint32 CurrentFrameIndex = FWindowsPlatformAtomics::LoadAcquire(&FrameIndex);
+            const uint32 CurrentFrameIndex = FPlatformAtomics::LoadAcquire(&FrameIndex);
             if(CurrentFrameIndex == LocalFrameIndex)
             {
                 ::SwitchToThread();
                 return true;
             }
             
+            FPlatformAtomics::Increment(&ActiveWorkers);
             RunExecution();
-            
             LocalFrameIndex = CurrentFrameIndex;
+            FPlatformAtomics::Decrement(&ActiveWorkers);
+            
             return true;
         }
         
@@ -295,7 +310,7 @@ static void SchedDump(const char* InFilePath)
         }
         
         fprintf(File,
-            "  sys_%u [fillcolor=%s, color=%s, label=\"{ [%u] %s | { Read: 0x%llX | Write: 0x%llX } | { Batches: %u (All: %u) | Wait Batches: %d } }\"];\n",
+            "  sys_%u [fillcolor=%s, color=%s, label=\"{ [%u] %s | { Read: 0x%llX | Write: 0x%llX } | { Batches: %u (Size: %u) | Wait Batches: %d } }\"];\n",
             i,
             FillColor,
             BorderColor,

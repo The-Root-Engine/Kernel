@@ -41,9 +41,5 @@ public:
     }
     
     template<typename... TComponents>
-    static constexpr FComponentMask GetMask()
-    {
-        static_assert(sizeof...(TComponents) > 0, "At least one component type is required!");
-        return ((1ULL << TComponents::ComponentRegistryIndex) | ...);
-    }
+    static constexpr FComponentMask GetMask() { return (0ULL | ... | (1ULL << TComponents::ComponentRegistryIndex)); }
 };
