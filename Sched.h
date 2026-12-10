@@ -7,6 +7,8 @@
 #include "../Basement/Misc/EnumClassFlags.h"
 #include "../Basement/Misc/Thread.h"
 #include "../Basement/Misc/Log.h"
+#include "../Basement/Misc/FThreadMisc.h"
+#include "../Basement/Math/Math.h"
 
 #include "SystemRegistry.h"
 
@@ -15,7 +17,7 @@
 
 #define ROOT_ENGINE_KERNEL_SCHED_MAX_BATCHES        1024
 #define ROOT_ENGINE_KERNEL_SCHED_MAX_WAKEUP_SYSTEMS 8
-#define ROOT_ENGINE_KERNEL_SCHED_NUM_WORKERS        9
+#define ROOT_ENGINE_KERNEL_SCHED_MAX_WORKERS    16
 
 enum class ESchedUnitState : int32  // NOLINT(performance-enum-size)
 {
@@ -50,6 +52,24 @@ struct alignas(64) FSchedBatch
 };
 static_assert(sizeof(FSchedBatch) == 64);
 
+class alignas(64) FSchedWorker : public FThread<FSchedWorker>
+{
+    
+public:
+    bool Initialize()
+    {
+        tracy::SetThreadName("SchedWorker");
+        return true;
+    }
+    
+    bool Tick();
+    
+    void Deinitialize() {}
+
+private:
+    uint32 LocalFrameIndex = 0;
+};
+
 struct GSched
 {
     
@@ -61,8 +81,9 @@ public:
     alignas(64) static inline volatile int32 FrameIndex = 0;
     alignas(64) static inline volatile int32 ActiveWorkers = 0;
     
-    static void Initialize()
+    static void Initialize(const uint8 InWorkersNum = 9)
     {
+        Workers.SetNum(InWorkersNum);
         for(auto& Worker : Workers) Worker.Start();
     }
     
@@ -145,7 +166,14 @@ public:
         RunExecution();
         
         while(FPlatformAtomics::LoadAcquire(&ActiveWorkers) > 0)
-            _mm_pause();
+            FPlatformThread::Pause();
+    }
+    
+    static void RunExecution()
+    {
+        while(static_cast<uint32>(FPlatformAtomics::LoadAcquire(&CompletedBatches)) < BatchesArray.Num())
+            if(!TryExecuteNextBatch())
+                FPlatformThread::Pause();
     }
 
 private:
@@ -169,7 +197,7 @@ private:
     
     static bool TryExecuteNextBatch()
     {
-        const bool bIsInMainThread = FPlatformThread::IsInMainThread();
+        const bool bIsInMainThread = FThreadMisc::IsInMainThread();
         bool bFoundWork = false;
         
         for(uint32 i = 0; i < BatchesArray.Num(); ++i)
@@ -221,52 +249,30 @@ private:
         return bFoundWork;
     }
     
-    static void RunExecution()
+    static inline TFixedArray<FSchedWorker, ROOT_ENGINE_KERNEL_SCHED_MAX_WORKERS> Workers;
+};
+
+inline bool FSchedWorker::Tick()
+{
+    const uint32 CurrentFrameIndex = FPlatformAtomics::LoadAcquire(&GSched::FrameIndex);
+    if(CurrentFrameIndex == LocalFrameIndex)
     {
-        while(static_cast<uint32>(FPlatformAtomics::LoadAcquire(&CompletedBatches)) < BatchesArray.Num())
-            if(!TryExecuteNextBatch())
-                _mm_pause();
+        FPlatformThread::Yield();
+        return true;
     }
     
-    class alignas(64) FSchedWorker : public FThread<FSchedWorker>
-    {
-        
-    public:
-        uint32 LocalFrameIndex = 0;
-        
-        bool Initialize()
-        {
-            tracy::SetThreadName("SchedWorker");
-            return true;
-        }
-        
-        bool Tick()
-        {
-            const uint32 CurrentFrameIndex = FPlatformAtomics::LoadAcquire(&FrameIndex);
-            if(CurrentFrameIndex == LocalFrameIndex)
-            {
-                ::SwitchToThread();
-                return true;
-            }
-            
-            FPlatformAtomics::Increment(&ActiveWorkers);
-            RunExecution();
-            LocalFrameIndex = CurrentFrameIndex;
-            FPlatformAtomics::Decrement(&ActiveWorkers);
-            
-            return true;
-        }
-        
-        void Deinitialize() {}
-    };
+    FPlatformAtomics::Increment(&GSched::ActiveWorkers);
+    GSched::RunExecution();
+    LocalFrameIndex = CurrentFrameIndex;
+    FPlatformAtomics::Decrement(&GSched::ActiveWorkers);
     
-    static inline TStaticArray<FSchedWorker, ROOT_ENGINE_KERNEL_SCHED_NUM_WORKERS> Workers;
-};
+    return true;
+}
 
 static void SchedDump(const char* InFilePath)
 {
-    FILE* File = nullptr;
-    if(fopen_s(&File, InFilePath, "w") != 0 || !File) return;
+    FILE* File = std::fopen(InFilePath, "w");
+    if(!File) return;
     
     fprintf(File, "digraph SystemDataDependencies {\n");
     fprintf(File, "  rankdir=TB;\n");

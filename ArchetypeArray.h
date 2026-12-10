@@ -41,7 +41,7 @@ public:
             {
                 const FComponentRegistryItem& CompInfo = GComponentRegistry::Items[CompID];
                 const size_t TotalBytes = static_cast<size_t>(CompInfo.Size) * MAX_ARCHETYPE_ENTITIES;
-                Item.Columns[CompID] = _aligned_malloc(TotalBytes, 64);
+                Item.Columns[CompID] = FPlatformMemory::HeapAllocate(TotalBytes, 64);
                 std::memset(Item.Columns[CompID], 0, TotalBytes);
             }
             else
